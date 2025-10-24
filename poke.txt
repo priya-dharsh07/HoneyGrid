@@ -1,0 +1,10 @@
+open 
+http://localhost:5000
+
+poke these
+http://localhost:8001/
+nc localhost 2222
+nc localhost 9001
+http://localhost:8001/admin
+http://localhost:8001/login
+ssh -p 2222 localhost

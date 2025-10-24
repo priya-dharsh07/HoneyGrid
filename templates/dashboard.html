@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>HoneyGrid</title>
+  <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { background:#0b0c10; color:#e5e5e5; font-family:'Inter',system-ui,sans-serif; margin:0; padding:0; }
+    .shell { max-width:1000px; margin:30px auto; padding:20px; }
+    header { display:flex; align-items:center; gap:14px; margin-bottom:30px; }
+    .logo { width:60px; height:60px; background:#1f4068; border-radius:10px; display:flex; align-items:center; justify-content:center; color:white; font-weight:bold; font-size:22px; }
+    h1 { font-size:24px; margin:0; }
+    .card { background:#1a1a1a; border-radius:10px; padding:20px; box-shadow:0 2px 10px rgba(0,0,0,0.4); }
+    .events { display:flex; flex-direction:column; gap:14px; margin-top:20px; }
+    .event { border-left:4px solid #66fcf1; background:#161616; border-radius:6px; padding:14px; }
+    .event-title { font-weight:600; font-size:16px; margin-bottom:8px; color:#45a29e; }
+    .event-meta { color:#aaa; font-size:13px; margin-bottom:12px; }
+    table.info { width:100%; border-collapse:collapse; font-size:13px; color:#e5e5e5; }
+    table.info td { padding:6px 4px; border-bottom:1px solid #333; }
+    .req { background:#0d1117; border:1px solid #222; border-radius:6px; padding:10px; margin-top:10px; }
+    .req h4 { margin:0 0 4px 0; font-size:14px; color:#66fcf1; }
+    .btn { background:#45a29e; border:none; color:#0b0c10; padding:7px 12px; border-radius:6px; cursor:pointer; font-size:13px; margin-top:10px; font-weight:600; }
+    canvas { margin-top:30px; }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="logo">HG</div>
+    <div>
+      <h1>HoneyGrid Dashboard</h1>
+      <div style="font-size:13px;color:#aaa">Live honeypot activity</div>
+    </div>
+  </header>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <strong>Live Events</strong>
+      <div id="count" style="font-size:13px;color:#aaa">0</div>
+    </div>
+
+    <button id="toggleChartBtn" class="btn">Bytes Captured Chart</button>
+    <canvas id="chart" height="100" style="display:none;"></canvas>
+
+    <div id="events" class="events" aria-live="polite"></div>
+  </div>
+</div>
+
+<script>
+const socket = io();
+const eventsEl = document.getElementById('events');
+const countEl = document.getElementById('count');
+const ctx = document.getElementById('chart').getContext('2d');
+const chartEl = document.getElementById('chart');
+const toggleBtn = document.getElementById('toggleChartBtn');
+
+let chart;
+let eventsMap = new Map();
+
+function formatTime12hr(ts_iso){
+  if(!ts_iso) return '';
+  const d = new Date(ts_iso);
+  let hours = d.getHours();
+  const minutes = d.getMinutes().toString().padStart(2,'0');
+  const seconds = d.getSeconds().toString().padStart(2,'0');
+  const ampm = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12 || 12;
+  return `${hours}:${minutes}:${seconds} ${ampm}`;
+}
+
+toggleBtn.onclick = () => {
+  chartEl.style.display = chartEl.style.display === 'none' ? 'block' : 'none';
+  if(chartEl.style.display === 'block') updateChart();
+};
+
+function esc(s){ return String(s||'').replace(/[&<>'"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[c])); }
+
+function makeTitle(ev, idx){
+  const action = ev.action || ev.event_action || 'unknown';
+  const src = (ev.source_ip || 'unknown') + (ev.source_port? ':'+ev.source_port:'' );
+  const dst = (ev.dest_ip || '') + ':' + (ev.dest_port || '');
+  return `Event ${idx} — ${action.toUpperCase()} · ${src} → ${dst}`;
+}
+
+function renderEvent(ev, number){
+  const wrapper = document.createElement('div');
+  wrapper.className = 'event';
+  const title = document.createElement('div');
+  title.className = 'event-title';
+  title.textContent = makeTitle(ev, number);
+
+  const meta = document.createElement('div');
+  meta.className = 'event-meta';
+  meta.textContent = formatTime12hr(ev.ts_iso);
+
+  const tbl = document.createElement('table');
+  tbl.className = 'info';
+  function row(k,v){ const tr = document.createElement('tr'); tr.innerHTML=`<td><strong>${esc(k)}</strong></td><td>${esc(v)}</td>`; return tr; }
+  tbl.appendChild(row('Source IP', (ev.source_ip || '') + (ev.source_port? ':'+ev.source_port:'')));
+  tbl.appendChild(row('Destination', (ev.dest_ip || '') + ':' + (ev.dest_port || '')));
+  tbl.appendChild(row('Protocol', ev.protocol || ''));
+  tbl.appendChild(row('Requests', (ev.requests? ev.requests.length : 0)));
+  tbl.appendChild(row('Total Bytes', ev.recv_bytes || 0));
+  tbl.appendChild(row('Action', ev.action || ''));
+
+  const reqWrap = document.createElement('div');
+  (ev.requests||[]).forEach((r, i) => {
+    const box = document.createElement('div');
+    box.className='req';
+    box.innerHTML = `<h4>${esc(r.uri || 'Request #' + (i+1))}</h4>
+      <div><strong>Time:</strong> ${formatTime12hr(r.ts_iso)}</div>
+      <div><strong>HTTP Method:</strong> ${esc(r.http_method||'')}</div>
+      <div><strong>HTTP Status:</strong> ${esc(r.http_status||'')}</div>
+      <div><strong>User-Agent:</strong> ${esc(r.user_agent||'')}</div>
+      <div><strong>Payload Summary:</strong> ${esc(r.payload_summary||'')}</div>
+      <div><strong>Raw (first 400 chars):</strong> <pre style='white-space:pre-wrap;color:#ccc;'>${esc(r.raw||'').slice(0,400)}</pre></div>`;
+    reqWrap.appendChild(box);
+  });
+
+  const reportBtn = document.createElement('button');
+  reportBtn.className='btn';
+  reportBtn.textContent='Download Report';
+  reportBtn.onclick = ()=> window.open(`/report/${ev.id}`);
+
+  wrapper.appendChild(title);
+  wrapper.appendChild(meta);
+  wrapper.appendChild(tbl);
+  wrapper.appendChild(reqWrap);
+  wrapper.appendChild(reportBtn);
+  return wrapper;
+}
+
+function refreshEventsList(){
+  eventsEl.innerHTML = '';
+  const numbered = Array.from(eventsMap.values())
+    .sort((a,b)=> new Date(a.ts_iso) - new Date(b.ts_iso));
+  numbered.forEach((ev,i)=> ev.displayIndex = i+1);
+
+  const sortedForDisplay = numbered.slice().sort((a,b)=> new Date(b.ts_iso) - new Date(a.ts_iso));
+  sortedForDisplay.forEach(ev => {
+    const node = renderEvent(ev, ev.displayIndex);
+    node.id = 'event-'+ev.id;
+    eventsEl.appendChild(node);
+  });
+
+  countEl.textContent = eventsMap.size;
+  updateChart();
+}
+
+function insertEvent(ev){
+  eventsMap.set(ev.id, ev);
+  refreshEventsList();
+}
+
+function updateChart(){
+  if(chartEl.style.display === 'none') return;
+  const sorted = Array.from(eventsMap.values()).sort((a,b)=> new Date(a.ts_iso) - new Date(b.ts_iso)); // oldest → newest
+  const timestamps = sorted.map(e=>formatTime12hr(e.ts_iso));
+  const sizes = sorted.map(e=>e.recv_bytes || 0);
+  if(chart) chart.destroy();
+  chart = new Chart(ctx,{
+    type:'line',
+    data:{ labels:timestamps, datasets:[{ label:'Bytes Captured', data:sizes, borderColor:'#66fcf1', fill:false, tension:0.2 }] },
+    options:{ scales:{ y:{ beginAtZero:true, ticks:{ color:'#e5e5e5' }}, x:{ ticks:{ color:'#e5e5e5' } } }, plugins:{ legend:{ labels:{ color:'#e5e5e5' } } } }
+  });
+}
+
+socket.on('new_event', insertEvent);
+socket.on('update_event', insertEvent);
+
+(async function(){
+  const res = await fetch('/events');
+  const list = await res.json();
+  list.forEach(ev => eventsMap.set(ev.id, ev));
+  refreshEventsList();
+})();
+</script>
+</body>
+</html>
